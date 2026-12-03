@@ -39,6 +39,8 @@ const (
 
 	MetricsHostPathKey   = "SPYRE_METRIC_HOSTPATH"
 	MetricsOutputPathKey = "SPYRE_METRIC_FILEPATH"
+	// MetricsPathEnvKey is the env injected to a pod when the metrics exporter is enabled.
+	MetricsPathEnvKey = "SPYRE_METRIC_PATH"
 
 	TemplatePathKey = "SENLIB_CONFIG_TEMPLATE_FILEPATH"
 )

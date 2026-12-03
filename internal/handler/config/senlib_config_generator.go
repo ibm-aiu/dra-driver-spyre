@@ -188,7 +188,7 @@ func (g SenlibConfigGenerator) GenerateConfigFile(productId types.ProductID, bus
 	return err
 }
 
-func ReadSenlibConfig(mntPath string) ([]string, error) {
+func readSenlibConfig(mntPath string) (*SenlibConfig, error) {
 	senlibFilepath := filepath.Join(mntPath, utils.GetConfigFileName())
 	file, err := os.Open(senlibFilepath)
 	if err != nil {
@@ -200,7 +200,30 @@ func ReadSenlibConfig(mntPath string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode JSON: %v", err)
 	}
+	return &config, nil
+}
+
+func ReadSenlibConfig(mntPath string) ([]string, error) {
+	config, err := readSenlibConfig(mntPath)
+	if err != nil {
+		return nil, err
+	}
 	return config.General.PciAddresses, nil
+}
+
+// GetMetricsPathEnv returns the SPYRE_METRIC_PATH env entry (KEY=VALUE) to inject to a pod
+// when the metrics exporter is enabled in the generated senlib config at configHostMntPath.
+// It returns an empty string if the metrics exporter is not enabled.
+func GetMetricsPathEnv(configHostMntPath string) (string, error) {
+	config, err := readSenlibConfig(configHostMntPath)
+	if err != nil {
+		return "", err
+	}
+	if !config.Metric.General.Enable {
+		return "", nil
+	}
+	return fmt.Sprintf("%s=%s", cst.MetricsPathEnvKey,
+		filepath.Join(utils.GetMetricsContainerPath(), WildCardLocalMetricPath)), nil
 }
 
 func ReadResourcePool(mntPath string) (string, error) {
