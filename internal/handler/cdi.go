@@ -144,6 +144,18 @@ func (cdi *CDIHandler) CreateClaimSpecFile(claimUID string, devices types.Prepar
 	if len(vfIDs) > 0 {
 		commonEnvs = append(commonEnvs, GetDeviceEnvs(types.ProductIDVf, vfIDs))
 	}
+	for _, mnt := range configMounts {
+		if mnt.ContainerPath != utils.GetConfigContainerPath() {
+			continue
+		}
+		metricsEnv, err := conf.GetMetricsPathEnv(mnt.HostPath)
+		if err != nil {
+			return spec, fmt.Errorf("failed to get metrics path env: %w", err)
+		}
+		if metricsEnv != "" {
+			commonEnvs = append(commonEnvs, metricsEnv)
+		}
+	}
 	for i, device := range devices {
 		envs := make([]string, 0, 1)
 		envs = append(envs, fmt.Sprintf("AIU_DEVICE_%d=%s", i, device.PciAddress))

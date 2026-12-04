@@ -128,6 +128,31 @@ var _ = Describe("SenlibConfigGenerator", func() {
 		Entry("PF device with riscv-enable template - doom should be false", "riscv-enable", types.ProductIDPf, []string{"0001:00:00.0"}, false, true),
 	)
 
+	DescribeTable("GetMetricsPathEnv", func(tcSubFolder, expectedEnv string) {
+		os.Setenv(cst.TemplatePathKey, fmt.Sprintf("./test-template/%s", tcSubFolder))
+		os.Setenv(cst.MetricsOutputPathKey, TestMetricsContainerPath)
+		defer os.Unsetenv(cst.TemplatePathKey)
+		defer os.Unsetenv(cst.MetricsOutputPathKey)
+		outputPath := GinkgoT().TempDir()
+		Expect(NewSenlibConfigGenerator().GenerateConfigFile(types.ProductIDVf, []string{"01"}, outputPath)).To(Succeed())
+
+		env, err := GetMetricsPathEnv(outputPath)
+		Expect(err).To(BeNil())
+		Expect(env).To(Equal(expectedEnv))
+	},
+		Entry("metrics enabled", "enable",
+			fmt.Sprintf("%s=%s", cst.MetricsPathEnvKey, expectedEnabledMetricPath)),
+		Entry("metrics disabled", "disable", ""),
+		Entry("no METRICS.general defined", "only-metrics", ""),
+		Entry("no METRICS defined", "only-general", ""),
+	)
+
+	It("fails to get metrics path env when config file does not exist", func() {
+		env, err := GetMetricsPathEnv(GinkgoT().TempDir())
+		Expect(err).NotTo(BeNil())
+		Expect(env).To(BeEmpty())
+	})
+
 	It("sets a different metrics path", func() {
 		os.Setenv(cst.TemplatePathKey, "./test-template/enable")
 		defer os.Unsetenv(cst.TemplatePathKey)
