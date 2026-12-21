@@ -38,6 +38,8 @@ const (
 	// and is updated while the driver is running.
 	DeviceStateAttribute = "deviceState"
 	DeviceStateOnline    = "ONLINE"
+	// DeviceStateRemoved is reported for a device that was discovered earlier but is no longer present.
+	DeviceStateRemoved = "REMOVED"
 
 	VendorAttribute           = "vendor"
 	DriverAttribute           = "driver"

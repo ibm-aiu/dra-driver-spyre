@@ -19,6 +19,7 @@ package state
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"sync"
 
@@ -101,6 +102,98 @@ func NewDeviceState(config *flags.Config) (*DeviceState, error) {
 	return state, err
 }
 
+// SetDeviceDiscovery replaces the device discovery, primarily for testing.
+func (s *DeviceState) SetDeviceDiscovery(d *discovery.DeviceDiscovery) {
+	s.deviceDiscovery = d
+}
+
+// RefreshAllocatable rediscovers the allocatable devices and replaces the current set.
+// The device state attribute of devices that still exist is preserved.
+// A device that is no longer discovered is kept and reported with the REMOVED device state,
+// until it is discovered again.
+// It returns true if the set of published devices (names or attributes) changed.
+func (s *DeviceState) RefreshAllocatable() (bool, error) {
+	discovered, err := s.deviceDiscovery.GetAllocatableDevices()
+	if err != nil {
+		return false, fmt.Errorf("error get allocatable devices: %w", err)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for name, device := range discovered {
+		current, found := s.Allocatable[name]
+		if !found {
+			continue
+		}
+		// A device that comes back after being removed starts again from the discovered (ONLINE) state.
+		if stateAttr, ok := current.Attributes[types.DeviceStateAttribute]; ok && !isRemoved(current) {
+			device.Attributes[types.DeviceStateAttribute] = stateAttr
+		}
+	}
+	for name, current := range s.Allocatable {
+		if _, found := discovered[name]; !found {
+			discovered[name] = withDeviceState(current, types.DeviceStateRemoved)
+		}
+	}
+
+	if len(discovered) == len(s.Allocatable) {
+		same := true
+		for name, device := range discovered {
+			current, found := s.Allocatable[name]
+			if !found || !reflect.DeepEqual(current.Device, device.Device) {
+				same = false
+				break
+			}
+		}
+		if same {
+			return false, nil
+		}
+	}
+	for name, device := range discovered {
+		if isRemoved(device) {
+			if current, found := s.Allocatable[name]; !found || !isRemoved(current) {
+				klog.Infof("Device %s is removed", name)
+			}
+		}
+	}
+	s.Allocatable = discovered
+	return true, nil
+}
+
+func isRemoved(device types.SpyreDevice) bool {
+	attr, ok := device.Attributes[types.DeviceStateAttribute]
+	return ok && attr.StringValue != nil && *attr.StringValue == types.DeviceStateRemoved
+}
+
+// withDeviceState returns a copy of the device with the given device state attribute.
+// The attribute map is copied so slices already handed to the resourceslice controller are not mutated.
+func withDeviceState(device types.SpyreDevice, state string) types.SpyreDevice {
+	attributes := make(map[resourceapi.QualifiedName]resourceapi.DeviceAttribute, len(device.Attributes)+1)
+	for k, v := range device.Attributes {
+		attributes[k] = v
+	}
+	attributes[types.DeviceStateAttribute] = types.GetStringDeviceAttribute(state)
+	device.Attributes = attributes
+	return device
+}
+
+// AllocatableSnapshot returns a copy of the current allocatable devices that are present on the node.
+// Removed devices are excluded so that they are not registered with the health service.
+func (s *DeviceState) AllocatableSnapshot() types.AllocatableDevices {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	snapshot := make(types.AllocatableDevices, len(s.Allocatable))
+	for name, device := range s.Allocatable {
+		if isRemoved(device) {
+			continue
+		}
+		snapshot[name] = device
+	}
+	return snapshot
+}
+
 // UpdateDeviceStates sets the device state attribute of the allocatable devices
 // keyed by PCI address (devices not listed are left untouched).
 // It returns true if any attribute value changed.
@@ -112,6 +205,11 @@ func (s *DeviceState) UpdateDeviceStates(states map[string]string) bool {
 	for name, device := range s.Allocatable {
 		newState, found := states[device.GetPciAddr()]
 		if !found {
+			continue
+		}
+		// A removed device is no longer present, so a (possibly stale) health report must not revive it.
+		// It is set back to ONLINE only when rediscovery finds it again.
+		if isRemoved(device) {
 			continue
 		}
 		if current, ok := device.Attributes[types.DeviceStateAttribute]; ok && current.StringValue != nil && *current.StringValue == newState {

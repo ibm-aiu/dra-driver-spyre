@@ -17,7 +17,9 @@ package pcitopo
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strconv"
 )
 
@@ -107,7 +109,11 @@ func UnmarshalPciTopo(data []byte) (Pcitopo, error) {
 func GenerateNumaInfoMapFromTopo(topo Pcitopo) map[string]string {
 	numaMap := make(map[string]string)
 	numai := 0
-	for pciAddress, deviceInfo := range topo.Devices {
+	// Iterate in sorted order so the generated NUMA indexes are stable across calls;
+	// periodic rediscovery relies on identical input yielding identical attributes.
+	pciAddresses := slices.Sorted(maps.Keys(topo.Devices))
+	for _, pciAddress := range pciAddresses {
+		deviceInfo := topo.Devices[pciAddress]
 		// device.Numanode is always zero in pseudo device.
 		// TODO: simplify logic by reading deviceInfo.Numanode when device plugin's PseudoPciDevice supports numa info mock.
 

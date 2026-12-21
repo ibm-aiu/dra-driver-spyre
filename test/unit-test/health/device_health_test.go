@@ -16,6 +16,8 @@ import (
 	. "github.com/onsi/gomega"
 
 	. "github.com/ibm-aiu/dra-driver-spyre/internal/health"
+	"github.com/ibm-aiu/dra-driver-spyre/pkg/types"
+	resourceapi "k8s.io/api/resource/v1"
 )
 
 var _ = Describe("DeviceHealthState.StateName", func() {
@@ -29,6 +31,47 @@ var _ = Describe("DeviceHealthState.StateName", func() {
 		Entry("in error", pb.DEVICE_STATE_IN_ERROR, "IN_ERROR"),
 		Entry("offline", pb.DEVICE_STATE_OFFLINE, "OFFLINE"),
 	)
+})
+
+var _ = Describe("InitHealthInfo", func() {
+	const (
+		addrErr   = "0001:00:00.0"
+		addrFresh = "0002:00:00.0"
+	)
+
+	It("starts from the published state so a restarted monitor keeps IN_ERROR and defaults fresh devices to ONLINE", func() {
+		allocatable := createAllocatable(addrErr, addrFresh)
+		for name, device := range allocatable {
+			if device.GetPciAddr() == addrErr {
+				device.Attributes = map[resourceapi.QualifiedName]resourceapi.DeviceAttribute{
+					types.DeviceStateAttribute: types.GetStringDeviceAttribute("IN_ERROR"),
+				}
+				allocatable[name] = device
+			}
+		}
+
+		healths := InitHealthInfo(allocatable)
+
+		errState := healths[addrErr]
+		freshState := healths[addrFresh]
+		Expect(errState.StateName()).To(Equal("IN_ERROR"))
+		Expect(freshState.StateName()).To(Equal("ONLINE"))
+	})
+
+	It("falls back to ONLINE for an unknown published state", func() {
+		allocatable := createAllocatable(addrErr)
+		for name, device := range allocatable {
+			device.Attributes = map[resourceapi.QualifiedName]resourceapi.DeviceAttribute{
+				types.DeviceStateAttribute: types.GetStringDeviceAttribute("SOMETHING_ELSE"),
+			}
+			allocatable[name] = device
+		}
+
+		healths := InitHealthInfo(allocatable)
+
+		state := healths[addrErr]
+		Expect(state.StateName()).To(Equal("ONLINE"))
+	})
 })
 
 var _ = Describe("DeviceHealthMonitor", Serial, Ordered, func() {

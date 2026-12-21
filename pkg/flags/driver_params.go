@@ -15,29 +15,46 @@
 package flags
 
 import (
+	"time"
+
 	cli "github.com/urfave/cli/v2"
 )
+
+// DefaultDiscoveryInterval is how often devices are rediscovered to detect hardware changes (e.g. VF creation).
+const DefaultDiscoveryInterval = 30 * time.Second
+
+const discoveryConfigCategory = "Discovery config:"
 
 type DiscoveryConfig struct {
 	TopologyFilepath       string
 	DisableVirtualFunction bool
+	// DiscoveryInterval is the period of device rediscovery. Zero or negative disables rediscovery.
+	DiscoveryInterval time.Duration
 }
 
 func (c *DiscoveryConfig) Flags() []cli.Flag {
 	flags := []cli.Flag{
 		&cli.StringFlag{
-			Category:    "Discovery config:",
+			Category:    discoveryConfigCategory,
 			Name:        "topology-file",
 			Usage:       "File location of device topology.",
 			Destination: &c.TopologyFilepath,
 			EnvVars:     []string{"TOPOLOGY_FILE"},
 		},
 		&cli.BoolFlag{
-			Category:    "Discovery config:",
+			Category:    discoveryConfigCategory,
 			Name:        "disable-virtual-function",
 			Usage:       "Never report VF support, even if VF devices are discovered on the node.",
 			Destination: &c.DisableVirtualFunction,
 			EnvVars:     []string{"DISABLE_VIRTUAL_FUNCTION"},
+		},
+		&cli.DurationFlag{
+			Category:    discoveryConfigCategory,
+			Name:        "discovery-interval",
+			Usage:       "Interval to rediscover devices and republish the ResourceSlice when they change. Zero disables rediscovery.",
+			Value:       DefaultDiscoveryInterval,
+			Destination: &c.DiscoveryInterval,
+			EnvVars:     []string{"DISCOVERY_INTERVAL"},
 		},
 	}
 	return flags

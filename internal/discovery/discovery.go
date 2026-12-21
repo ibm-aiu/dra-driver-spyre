@@ -67,7 +67,8 @@ func NewDeviceDiscovery(topologyFile string, disableVirtualFunction bool) (*Devi
 	}, nil
 }
 
-// GetAllocatableDevices is called only once at NewDeviceState.
+// GetAllocatableDevices discovers the current allocatable devices.
+// It is called at NewDeviceState and periodically afterwards to detect hardware changes.
 func (d *DeviceDiscovery) GetAllocatableDevices() (types.AllocatableDevices, error) {
 	var devices []*ghw.PCIDevice
 	topo, err := topology.GetPciTopology(d.topologyFile)
@@ -83,6 +84,9 @@ func (d *DeviceDiscovery) GetAllocatableDevices() (types.AllocatableDevices, err
 	if len(devices) == 0 {
 		klog.Warningf("discoverDevices(): no PCI device found")
 	}
+	// Keep a stable order: the device index attribute follows it, and repeated discovery
+	// of unchanged hardware must not look like a change (and trigger a republish).
+	slices.SortFunc(devices, func(a, b *ghw.PCIDevice) int { return strings.Compare(a.Address, b.Address) })
 	return types.NewAllocatableDevices(devices, topo, d.disableVirtualFunction), nil
 }
 
