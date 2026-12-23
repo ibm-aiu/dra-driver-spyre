@@ -69,13 +69,30 @@ func StateNames(healths map[string]DeviceHealthState) map[string]string {
 	return names
 }
 
-// InitHealthInfo returns a healthy DeviceHealthState for each allocatable device keyed by PCI address.
+// InitHealthInfo returns a DeviceHealthState for each allocatable device keyed by PCI address.
+// The state starts from the device state attribute the device is currently published with
+// (ONLINE for a fresh device), so a monitor restarted after rediscovery does not reset
+// the state of devices that already have one, e.g. IN_ERROR.
 func InitHealthInfo(allocatable types.AllocatableDevices) map[string]DeviceHealthState {
 	healthInfoMap := make(map[string]DeviceHealthState, len(allocatable))
 	for _, device := range allocatable {
-		healthInfoMap[device.GetPciAddr()] = *NewDeviceHealthState(deviceTypeOf(device))
+		healthState := NewDeviceHealthState(deviceTypeOf(device))
+		healthState.SetHealthState(publishedState(device))
+		healthInfoMap[device.GetPciAddr()] = *healthState
 	}
 	return healthInfoMap
+}
+
+// publishedState returns the state in the device state attribute, or ONLINE if it is unset or unknown.
+func publishedState(device types.SpyreDevice) pb.DEVICE_STATE {
+	attr, ok := device.Attributes[types.DeviceStateAttribute]
+	if !ok || attr.StringValue == nil {
+		return pb.DEVICE_STATE_ONLINE
+	}
+	if value, known := pb.DEVICE_STATE_value[*attr.StringValue]; known {
+		return pb.DEVICE_STATE(value)
+	}
+	return pb.DEVICE_STATE_ONLINE
 }
 
 // InitialDevices converts allocatable devices to the initial device list sent on health client registration.

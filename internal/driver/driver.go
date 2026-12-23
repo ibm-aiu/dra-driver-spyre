@@ -18,6 +18,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
+	"time"
 
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	coreclientset "k8s.io/client-go/kubernetes"
@@ -36,14 +38,32 @@ import (
 
 var _ kubeletplugin.DRAPlugin = &driver{}
 
+// resourcePublisher is the part of kubeletplugin.Helper used by the driver to publish ResourceSlices.
+// It is an interface so that tests can observe what is published.
+type resourcePublisher interface {
+	PublishResources(ctx context.Context, resources resourceslice.DriverResources) error
+	Stop()
+}
+
 type driver struct {
-	client        coreclientset.Interface
-	helper        *kubeletplugin.Helper
-	state         *state.DeviceState
-	healthcheck   *health.HealthCheck
+	client      coreclientset.Interface
+	helper      resourcePublisher
+	state       *state.DeviceState
+	healthcheck *health.HealthCheck
+	nodeName    string
+	cancelCtx   func(error)
+
+	// monitorMu protects deviceHealthy, which is replaced when the allocatable devices change.
+	monitorMu     sync.Mutex
 	deviceHealthy *health.DeviceHealthMonitor
-	nodeName      string
-	cancelCtx     func(error)
+	cancelMonitor context.CancelFunc
+
+	// publishPending is set when a discovered change could not be published,
+	// so that the next rediscovery retries even if the devices no longer differ.
+	// It is only accessed from the rediscover loop.
+	publishPending bool
+
+	wg sync.WaitGroup
 }
 
 // NewDriver creates a driver with device state and kubelet plugin
@@ -94,17 +114,95 @@ func NewDriver(ctx context.Context, config *flags.Config) (*driver, error) {
 
 	// Device health is optional: it is enabled only when the spyre health service is configured.
 	// It starts after the first publish so that health updates always republish on top of it.
-	monitor, err := health.NewDeviceHealthMonitor(state.Allocatable, driver.onDeviceHealthChanged)
-	if err != nil {
-		klog.Infof("Spyre device health monitoring is disabled: %v", err)
-		return driver, nil
+	if err := driver.startDeviceHealthMonitor(ctx); err != nil {
+		return nil, err
 	}
-	if err := monitor.Start(ctx); err != nil {
-		return nil, fmt.Errorf("start device health monitor: %w", err)
+
+	if interval := config.Flags.DiscoveryConfig.DiscoveryInterval; interval > 0 {
+		driver.wg.Add(1)
+		go func() {
+			defer driver.wg.Done()
+			driver.rediscoverLoop(ctx, interval)
+		}()
 	}
-	driver.deviceHealthy = monitor
 
 	return driver, nil
+}
+
+// startDeviceHealthMonitor starts a health monitor for the current allocatable devices.
+// It is a no-op (not an error) when the spyre health service is not configured.
+func (d *driver) startDeviceHealthMonitor(ctx context.Context) error {
+	monitor, err := health.NewDeviceHealthMonitor(d.state.AllocatableSnapshot(), d.onDeviceHealthChanged)
+	if err != nil {
+		klog.Infof("Spyre device health monitoring is disabled: %v", err)
+		return nil
+	}
+	// Each monitor gets its own context so that its health stream ends when the monitor is stopped.
+	monitorCtx, cancel := context.WithCancel(ctx)
+	if err := monitor.Start(monitorCtx); err != nil {
+		cancel()
+		return fmt.Errorf("start device health monitor: %w", err)
+	}
+	d.monitorMu.Lock()
+	d.deviceHealthy = monitor
+	d.cancelMonitor = cancel
+	d.monitorMu.Unlock()
+	return nil
+}
+
+func (d *driver) stopDeviceHealthMonitor() {
+	d.monitorMu.Lock()
+	monitor, cancel := d.deviceHealthy, d.cancelMonitor
+	d.deviceHealthy, d.cancelMonitor = nil, nil
+	d.monitorMu.Unlock()
+	if monitor != nil {
+		monitor.Stop()
+		cancel()
+	}
+}
+
+// rediscoverLoop periodically rediscovers the devices so that hardware changes
+// (e.g. VFs being created or removed) are reflected in the published ResourceSlice.
+func (d *driver) rediscoverLoop(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			d.rediscover(ctx)
+		}
+	}
+}
+
+func (d *driver) rediscover(ctx context.Context) {
+	changed, err := d.state.RefreshAllocatable()
+	if err != nil {
+		klog.ErrorS(err, "failed to rediscover devices")
+		return
+	}
+	if !changed && !d.publishPending {
+		return
+	}
+	klog.Info("Allocatable devices changed, republishing resources")
+	if err := d.publishResources(ctx); err != nil {
+		d.publishPending = true
+		klog.ErrorS(err, "failed to republish resources after device discovery change")
+		return
+	}
+	d.publishPending = false
+	// The health monitor registers a fixed device list, so restart it for the new device set.
+	d.monitorMu.Lock()
+	running := d.deviceHealthy != nil
+	d.monitorMu.Unlock()
+	if !running {
+		return
+	}
+	d.stopDeviceHealthMonitor()
+	if err := d.startDeviceHealthMonitor(ctx); err != nil {
+		klog.ErrorS(err, "failed to restart device health monitor")
+	}
 }
 
 // publishResources publishes the allocatable devices, including their current device state attribute.
@@ -132,9 +230,9 @@ func (d *driver) onDeviceHealthChanged(ctx context.Context, healths map[string]h
 }
 
 func (d *driver) Shutdown(logger klog.Logger) error {
-	if d.deviceHealthy != nil {
-		d.deviceHealthy.Stop()
-	}
+	// The rediscover loop exits on context cancellation, which has happened before Shutdown is called.
+	d.wg.Wait()
+	d.stopDeviceHealthMonitor()
 	if d.healthcheck != nil {
 		d.healthcheck.Stop(logger)
 	}
